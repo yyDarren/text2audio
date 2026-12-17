@@ -1,0 +1,18 @@
+[server]
+host = "127.0.0.1"
+port = 8000
+cors_origins = ["*"]
+
+[asr]
+model = "large-v3"
+device = "cpu"
+compute_type = "auto"
+cpu_threads = 4
+
+[tts]
+model_dir = "models/IndexTTS-2.5"
+voice_dir = "statics/template_voices"
+output_dir = "statics/voices"
+device = "cuda"
+use_bf16 = true
+max_segment_tokens = 80

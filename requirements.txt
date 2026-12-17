@@ -1,0 +1,8 @@
+fastapi==0.162.5
+fastmcp==2.14.7
+uvicorn>=0.34,<1
+python-multipart>=0.0.26,<1
+faster-whisper==1.2.1
+imageio-ffmpeg>=0.6,<1
+numpy>=1.26,<3
+tomli>=2,<3; python_version < "3.11"
