@@ -19,7 +19,7 @@ ROOT = (
 
 
 class ServerSettings(BaseModel, extra="forbid"):
-    host: str = "127.0.0.1"
+    host: str = "0.0.0.0"
     port: int = Field(8000, ge=1, le=65535)
     cors_origins: list[str] = Field(default_factory=lambda: ["*"])
 
@@ -46,14 +46,23 @@ class Settings(BaseModel, extra="forbid"):
     tts: TtsSettings = Field(default_factory=TtsSettings)
 
 
+def _program_path(path: str | Path) -> Path:
+    return (ROOT / Path(path).expanduser()).resolve()
+
+
 def load_settings() -> Settings:
     local = ROOT / "config.local.toml"
-    path = Path(os.environ.get("TEXT2AUDIO_CONFIG") or (local if local.is_file() else ROOT / "config.toml"))
+    override = os.environ.get("TEXT2AUDIO_CONFIG")
+    path = _program_path(override) if override else (local if local.is_file() else ROOT / "config.toml")
     with path.open("rb") as config:
         settings = Settings.model_validate(tomllib.load(config))
-    settings.tts.model_dir = (ROOT / settings.tts.model_dir).resolve()
-    settings.tts.voice_dir = (ROOT / settings.tts.voice_dir).resolve()
-    settings.tts.output_dir = (ROOT / settings.tts.output_dir).resolve()
-    if (ROOT / settings.asr.model).is_dir():
-        settings.asr.model = str((ROOT / settings.asr.model).resolve())
+    settings.tts.model_dir = _program_path(settings.tts.model_dir)
+    settings.tts.voice_dir = _program_path(settings.tts.voice_dir)
+    settings.tts.output_dir = _program_path(settings.tts.output_dir)
+
+    model = settings.asr.model
+    model_path = _program_path(model)
+    # Bare names and Hugging Face repository IDs may also be valid local directory names.
+    if model_path.is_dir() or Path(model).is_absolute() or model.startswith(("./", "../", ".\\", "..\\", "~")):
+        settings.asr.model = str(model_path)
     return settings

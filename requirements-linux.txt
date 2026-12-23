@@ -1,0 +1,20 @@
+# Ubuntu x86_64, CPython 3.10.11. Install from the project root.
+fastapi==0.162.5
+fastmcp==2.14.7
+uvicorn>=0.34,<1
+python-multipart>=0.0.26,<1
+pydantic>=2.9,<3
+starlette>=1.0,<2
+
+faster-whisper==1.2.1
+imageio-ffmpeg>=0.6,<1
+numpy==2.2.6
+tomli>=2,<3; python_version < "3.11"
+
+# Ubuntu CPU wheels specified in the project's deployment guide.
+torch==2.8.0+cpu
+torchaudio==2.8.0+cpu
+torchvision==0.23.0+cpu
+
+# IndexTTS 2.5, built from commit d9e41aac89fd00b3d71497fddb287b7f24613712.
+./wheels/indextts-2.0.0-py3-none-any.whl

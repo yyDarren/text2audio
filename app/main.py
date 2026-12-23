@@ -1,4 +1,6 @@
 import logging
+import os
+import sys
 from base64 import b64decode
 from contextlib import asynccontextmanager, contextmanager
 from io import BytesIO
@@ -22,6 +24,9 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as MultipartUploadFile
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+if __name__ == "__main__" and not __package__ and not getattr(sys, "frozen", False):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.audio import MAX_FILE_BYTES, AudioDecodeError, AudioLimit, decode_audio, reference_waveform
 from app.engines import (
@@ -321,10 +326,11 @@ async def generate_voice(
     text: SpeechText, voice: VoiceName = DEFAULT_VOICE,
     language: TtsLanguage = "zh", speed: SpeechSpeed = 1.0,
     reference_audio_base64: Annotated[str | None, Field(min_length=4, max_length=MAX_AUDIO_BASE64_LENGTH)] = None,
+    formate: str="wav"
 ) -> SavedVoice:
-    """将文本合成为 WAV 并返回下载链接。提供参考音频的 Base64 数据时，优先使用上传音频。"""
+    """将文本合成为音频，返回格式formate可选wav和mp3，默认wav格式，并返回下载链接。提供参考音频的 Base64 数据时，优先使用上传音频。"""
     request = get_http_request()
-    payload = SaveVoiceRequest(text=text, voice=voice, language=language, speed=speed)
+    payload = SaveVoiceRequest(text=text, voice=voice, language=language, speed=speed, formate=formate)
     try:
         filename = await run_in_threadpool(store_mcp_voice, payload, reference_audio_base64)
     except HTTPException as error:
@@ -368,4 +374,6 @@ app.mount(MCP_PATH, mcp_app)
 if __name__ == "__main__":
     import uvicorn
 
+    # IndexTTS uses relative paths for parts of its auxiliary model cache.
+    os.chdir(ROOT)
     uvicorn.run(app, host=settings.server.host, port=settings.server.port, limit_concurrency=16)

@@ -16,6 +16,11 @@ if [[ $python != /* ]]; then
 fi
 
 dist_dir=${DIST_DIR:-"$project_dir/dist"}
+app_name=${APP_NAME:-text2audio}
+if [[ ! "$app_name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]; then
+    printf 'Invalid executable name: %s\n' "$app_name" >&2
+    exit 1
+fi
 mkdir -p -- "$dist_dir"
 dist_dir=$(cd -- "$dist_dir" && pwd -P)
 cd -- "$project_dir"
@@ -56,17 +61,21 @@ hiddenimports = ["modelscope.utils.hf_util"]
 PY
 
 "$python" -m PyInstaller \
-    --onedir --name text2audio \
+    --onedir --name "$app_name" \
     --paths "$project_dir" \
+    --collect-submodules app \
     --specpath "$stage" --workpath "$stage/work" --distpath "$stage/dist" \
     --additional-hooks-dir "$stage/hooks" \
     --collect-submodules uvicorn \
     --collect-all fastmcp \
     --collect-data mcp \
+    --collect-data docket \
+    --collect-all burner_redis \
     --copy-metadata fastmcp \
     --collect-all faster_whisper \
     --collect-binaries ctranslate2 \
     --collect-data imageio_ffmpeg \
+    --collect-data audiotools \
     --collect-data tn \
     --collect-data unidic_lite \
     --hidden-import transformers.models.seamless_m4t.feature_extraction_seamless_m4t \
@@ -76,7 +85,7 @@ PY
     --exclude-module pytest \
     "$project_dir/app/main.py"
 
-package="$stage/dist/text2audio"
+package="$stage/dist/$app_name"
 mkdir -p -- "$package/statics/voices" "$package/models"
 cp -a -- "$project_dir/ui" "$package/ui"
 cp -a -- "$project_dir/statics/template_voices" "$package/statics/template_voices"
@@ -86,9 +95,9 @@ awk -v device="$tts_device" '
     { print }
 ' "$project_dir/config.toml" > "$package/config.toml"
 
-destination="$dist_dir/text2audio"
+destination="$dist_dir/$app_name"
 if [[ -e $destination || -L $destination ]]; then
-    destination="$dist_dir/text2audio-$(date +%Y%m%d-%H%M%S)-$$"
+    destination="$dist_dir/$app_name-$(date +%Y%m%d-%H%M%S)-$$"
 fi
 mv -T -- "$package" "$destination"
-printf 'Built: %s\nRun: %q\n' "$destination" "$destination/text2audio"
+printf 'Built: %s\nRun: %q\n' "$destination" "$destination/$app_name"

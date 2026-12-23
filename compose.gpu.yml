@@ -1,0 +1,19 @@
+services:
+  text2audio:
+    image: yydarren/audio2text-bin:v2.0-gpu
+    restart: unless-stopped
+    working_dir: /app
+    command: ["/opt/venv/bin/python", "-m", "app.main"]
+    ports:
+      - 31020:8000
+    environment:
+      NLTK_DATA: /data/nltk-data
+    #volumes:
+    #  - /data/nlp_weights/text2audio: /data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

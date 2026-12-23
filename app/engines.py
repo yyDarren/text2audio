@@ -26,6 +26,7 @@ class SpeechRequest(BaseModel, extra="forbid"):
     voice: VoiceName
     language: TtsLanguage = "zh"
     speed: SpeechSpeed = 1.0
+    formate: str="wav"
 
 
 class Segment(BaseModel):
@@ -63,13 +64,19 @@ class SpeechEngines:
     @cached_property
     def asr_model(self):
         from faster_whisper import WhisperModel
+        from faster_whisper.utils import download_model
 
         settings = self.settings.asr
+        model = Path(settings.model)
+        if not model.is_absolute():
+            model = Path(download_model(settings.model))
+        if not model.is_dir():
+            raise FileNotFoundError(model)
         compute_type = settings.compute_type
         if compute_type == "auto":
             compute_type = "int8" if settings.device == "cpu" else "int8_float16"
         return WhisperModel(
-            settings.model, device=settings.device, compute_type=compute_type,
+            str(model), device=settings.device, compute_type=compute_type,
             cpu_threads=settings.cpu_threads,
         )
 

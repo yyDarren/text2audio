@@ -97,6 +97,7 @@ submit('tts', 'tts-status', '正在合成，首次请求需加载模型…', asy
   const body = new FormData();
   body.set('text', get('script').value);
   body.set('language', get('tts-language').value);
+  body.set('formate', get('tts-formate').value);
   body.set('speed', speed.value);
   if (reference) body.set('reference_audio', reference);
   else body.set('voice', voices.value);

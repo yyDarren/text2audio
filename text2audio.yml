@@ -1,0 +1,27 @@
+services:
+  text2audio:
+    image: yydarren/audio2text-bin:v2.0-gpu
+    container_name: text2audio
+    restart: unless-stopped
+    working_dir: /app
+    command: ["./run_app"]
+    ports:
+      - 8094:8000
+    environment:
+      NLTK_DATA: /data/nltk-data
+    volumes:
+      - /data/nlp_weights/text2audio:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      - my_network
+
+networks:
+  my_network:
+    external: true
+

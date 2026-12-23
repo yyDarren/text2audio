@@ -1,0 +1,38 @@
+services:
+  text2audio:
+    image: yydarren/audio2text-bin:v2.0-gpu
+    restart: unless-stopped
+    working_dir: /app
+    command: ["/app/run_app"]
+    ports:
+      - "8094:8000"
+    environment:
+      TEXT2AUDIO_CONFIG: /run/text2audio/config.toml
+      NLTK_DATA: /data/nltk-data
+    volumes:
+      - type: bind
+        source: "${TEXT2AUDIO_APP_DIR:-./dist/run_app}"
+        target: /app
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${TEXT2AUDIO_CONFIG_FILE:-./config.docker.gpu.toml}"
+        target: /run/text2audio/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - "/data/nlp_weights/text2audio:/data"
+      - "${TEXT2AUDIO_VOICE_DIR:-./voices}:/outputs"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      - my_network
+
+networks:
+  my_network:
+    external: true
