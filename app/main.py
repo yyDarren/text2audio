@@ -3,6 +3,7 @@ import os
 import sys
 from base64 import b64decode
 from contextlib import asynccontextmanager, contextmanager
+from html import escape
 from io import BytesIO
 from json import JSONDecodeError
 from pathlib import Path
@@ -23,12 +24,14 @@ from fastmcp.server.dependencies import get_http_request
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as MultipartUploadFile
+from starlette.routing import get_route_path
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 if __name__ == "__main__" and not __package__ and not getattr(sys, "frozen", False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.audio import MAX_FILE_BYTES, AudioDecodeError, AudioLimit, decode_audio, reference_waveform
+from app.audio_sources import AudioDownloadError, open_audio_url
 from app.engines import (
     AsrLanguage, SpeechEngines, SpeechRequest, SpeechSpeed, SpeechText, Transcript,
     TtsLanguage, Voice, VoiceName,
@@ -41,6 +44,7 @@ settings = load_settings()
 engines = SpeechEngines(settings)
 inference_lock = Lock()
 web_root = ROOT / "ui"
+AUDIO_PREFIX = "/audio"
 MCP_PATH = "/mcp"
 MAX_AUDIO_BASE64_LENGTH = 4 * ((MAX_FILE_BYTES + 2) // 3)
 DEFAULT_VOICE = "Neli"
@@ -54,6 +58,21 @@ class SavedVoice(BaseModel):
     url: str
 
 
+class AudioPrefix:
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            path = get_route_path(scope)
+            if path == AUDIO_PREFIX or path.startswith(f"{AUDIO_PREFIX}/"):
+                scope = {**scope, "root_path": scope.get("root_path", "") + AUDIO_PREFIX}
+                if path == AUDIO_PREFIX:
+                    # Route the bare public entry to the homepage without a redirect.
+                    scope["path"] += "/"
+        await self.app(scope, receive, send)
+
+
 class RequestLimit:
     def __init__(self, app: ASGIApp):
         self.app = app
@@ -62,7 +81,7 @@ class RequestLimit:
         if scope["type"] != "http" or scope["method"] != "POST":
             await self.app(scope, receive, send)
             return
-        path = scope["path"].rstrip("/")
+        path = get_route_path(scope).rstrip("/")
         headers = dict(scope["headers"])
         media_type = headers.get(b"content-type", b"").split(b";", 1)[0].strip().lower()
         has_reference_upload = path in {"/api/v1/speech", "/api/v1/voice"} and media_type == b"multipart/form-data"
@@ -104,6 +123,7 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["Content-Disposition", "Retry-After", "Mcp-Session-Id"],
 )
+app.add_middleware(AudioPrefix)
 app.mount("/ui", StaticFiles(directory=web_root), name="ui")
 
 
@@ -125,18 +145,20 @@ def inference_slot():
 
 
 @app.get("/", include_in_schema=False)
-def homepage() -> FileResponse:
-    return FileResponse(web_root / "index.html", headers={"Cache-Control": "no-cache"})
+def homepage(request: Request) -> HTMLResponse:
+    root_path = escape(request.scope.get("root_path", ""), quote=True)
+    html = (web_root / "index.html").read_text(encoding="utf-8")
+    return HTMLResponse(html.replace("__APP_ROOT__", root_path), headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/docs", include_in_schema=False)
-def swagger() -> HTMLResponse:
+def swagger(request: Request) -> HTMLResponse:
     return get_swagger_ui_html(
         title="语音工作台 API",
-        openapi_url="/openapi.json",
-        swagger_js_url="/ui/swagger/swagger-ui-bundle.js",
-        swagger_css_url="/ui/swagger/swagger-ui.css",
-        swagger_favicon_url="/ui/swagger/favicon-32x32.png",
+        openapi_url=request.url_for("openapi").path,
+        swagger_js_url=request.url_for("ui", path="swagger/swagger-ui-bundle.js").path,
+        swagger_css_url=request.url_for("ui", path="swagger/swagger-ui.css").path,
+        swagger_favicon_url=request.url_for("ui", path="swagger/favicon-32x32.png").path,
         swagger_ui_parameters={"validatorUrl": None},
     )
 
@@ -162,19 +184,39 @@ def transcribe_file(upload: BinaryIO, language: AsrLanguage, prompt: str) -> Tra
         return engines.transcribe(samples, language, prompt)
 
 
+def transcribe_url(url: str, language: AsrLanguage, prompt: str) -> Transcript:
+    try:
+        with open_audio_url(url, settings.server.audio_source_private_hosts) as audio:
+            return transcribe_file(audio, language, prompt)
+    except AudioLimit as error:
+        raise HTTPException(status_code=413, detail=str(error)) from error
+    except AudioDownloadError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
 @app.post(
     "/api/v1/transcribe", summary="音频转文字",
-    responses={413: {"description": "音频超过限制"}, 429: {"description": "模型忙"}},
+    responses={
+        413: {"description": "音频超过限制"},
+        422: {"description": "缺少音频、链接不可用或音频无法解码"},
+        429: {"description": "模型忙"},
+    },
 )
 def transcribe(
     response: Response,
-    file: Annotated[UploadFile, File(description="最多 25 MiB 和 10 分钟，支持 WAV、MP3、M4A、WebM 等")],
+    file: Annotated[UploadFile | None, File(description="最多 25 MiB 和 10 分钟，支持 WAV、MP3、M4A、WebM 等")] = None,
     language: Annotated[AsrLanguage, Form()] = "auto",
     prompt: Annotated[str, Form(max_length=200, description="可选的人名、产品名和领域术语")] = "",
+    audio_source: Annotated[str | None, Form(description="未上传文件时使用的 HTTP/HTTPS 音频链接。")] = None,
 ) -> Transcript:
-    if file.size is not None and file.size > MAX_FILE_BYTES:
-        raise HTTPException(status_code=413, detail="文件不能超过 25 MiB。")
-    result = transcribe_file(file.file, language, prompt)
+    if file is not None:
+        if file.size is not None and file.size > MAX_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="文件不能超过 25 MiB。")
+        result = transcribe_file(file.file, language, prompt)
+    elif audio_source and (url := audio_source.strip()):
+        result = transcribe_url(url, language, prompt)
+    else:
+        raise HTTPException(status_code=422, detail="请上传 file 或提供 audio_source 音频链接。")
     response.headers["Cache-Control"] = "no-store"
     return result
 
@@ -350,22 +392,27 @@ def store_mcp_voice(payload: SpeechRequest, reference_audio_base64: str | None) 
     return store_voice(payload, reference)
 
 
-def transcribe_base64(audio_base64: str, language: AsrLanguage, prompt: str) -> Transcript:
-    audio = decode_base64_audio(audio_base64)
+def transcribe_source(audio_source: str, language: AsrLanguage, prompt: str) -> Transcript:
+    source = audio_source.strip()
     try:
-        return transcribe_file(audio, language, prompt)
+        if source[:8].lower().startswith(("http://", "https://")):
+            return transcribe_url(source, language, prompt)
+        with decode_base64_audio(source) as audio:
+            return transcribe_file(audio, language, prompt)
     except HTTPException as error:
         raise ToolError(str(error.detail)) from error
 
 
 @mcp.tool
 async def transcribe_audio(
-    audio_base64: Annotated[str, Field(min_length=4, max_length=MAX_AUDIO_BASE64_LENGTH)],
+    audio_source: Annotated[str, Field(
+        min_length=4, max_length=MAX_AUDIO_BASE64_LENGTH, description="HTTP/HTTPS 音频链接或标准 Base64 音频数据。",
+    )],
     language: AsrLanguage = "auto",
     prompt: Annotated[str, Field(max_length=200)] = "",
 ) -> Transcript:
-    """转录 Base64 编码的音频文件，返回文字和时间戳。音频最多 25 MiB、10 分钟。"""
-    return await run_in_threadpool(transcribe_base64, audio_base64, language, prompt)
+    """转录链接或 Base64 编码的音频，返回文字和时间戳。音频最多 25 MiB、10 分钟。"""
+    return await run_in_threadpool(transcribe_source, audio_source, language, prompt)
 
 
 app.mount(MCP_PATH, mcp_app)

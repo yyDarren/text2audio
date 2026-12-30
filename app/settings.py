@@ -22,6 +22,7 @@ class ServerSettings(BaseModel, extra="forbid"):
     host: str = "0.0.0.0"
     port: int = Field(8000, ge=1, le=65535)
     cors_origins: list[str] = Field(default_factory=lambda: ["*"])
+    audio_source_private_hosts: list[str] = Field(default_factory=list)
 
 
 class AsrSettings(BaseModel, extra="forbid"):

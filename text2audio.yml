@@ -8,6 +8,7 @@ services:
     ports:
       - 8094:8000
     environment:
+      FORWARDED_ALLOW_IPS: "${TEXT2AUDIO_PROXY_IPS:-172.16.10.202}"
       NLTK_DATA: /data/nltk-data
     volumes:
       - /data/nlp_weights/text2audio:/data

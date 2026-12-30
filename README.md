@@ -101,6 +101,8 @@ curl -fsS http://127.0.0.1:8094/healthz
 
 `text2audio.yml` 与 `compose.run-app.gpu.yml` 都使用宿主机 `8094`。使用 `text2audio.yml` 时，可为 `tts.output_dir` 另加宿主机挂载，使下载链接对应的 WAV 文件在容器重建后仍可访问。
 
+通过 `https://app.ldkj.com/audio` 部署时，Nginx 将 `/audio` 和 `/audio/` 下的请求转发到 `8094`，并在 `proxy_pass` 中保留 `/audio` 路径。Swagger 位于 `/audio/docs`，MCP 位于 `/audio/mcp/`。Nginx 应传递 `Host` 和 `X-Forwarded-Proto`，以生成正确的 HTTPS 下载地址。两个 8094 的 Compose 配置默认信任 `172.16.10.202` 发送的代理头。如果容器看到的代理源地址不同，请将部署环境的 `TEXT2AUDIO_PROXY_IPS` 设为实际代理地址。
+
 ## 使用方法
 
 ### 网页
@@ -115,7 +117,7 @@ curl -fsS http://127.0.0.1:8094/healthz
 | 方法和路径 | 请求与返回 |
 | --- | --- |
 | `GET /api/v1/voices` | 返回模板音色 ID 与名称。模板文件名去掉扩展名即为音色 ID。 |
-| `POST /api/v1/transcribe` | 使用 `multipart/form-data`，必填 `file`，可选 `language`、`prompt`。返回 `text`、`language`、`duration` 和 `segments`，时间单位为秒。 |
+| `POST /api/v1/transcribe` | 表单提供 `file` 或 HTTP/HTTPS 音频链接 `audio_source`，两者都有时使用 `file`。可选 `language`、`prompt`。返回 `text`、`language`、`duration` 和 `segments`，时间单位为秒。 |
 | `POST /api/v1/speech` | 接收 `text`、`voice`、`language`、`speed`，直接返回 `audio/wav`。使用模板音色时必填 `text` 和 `voice`。 |
 | `POST /api/v1/voice` | 参数与合成接口一致，`voice` 默认是 `Neli`。保存 WAV，返回 HTTP `201` 和 `{"url":"下载地址"}`。 |
 | `GET /statics/voices/{filename}` | 根据返回的下载链接获取已保存的 WAV。 |
@@ -129,6 +131,9 @@ curl -fsS http://127.0.0.1:8094/healthz
 
 ```bash
 curl -fsS -F 'file=@statics/template_voices/Neli.wav' -F 'language=auto' \
+  http://127.0.0.1:8000/api/v1/transcribe
+
+curl -fsS --data-urlencode 'audio_source=https://example.com/audio.wav' \
   http://127.0.0.1:8000/api/v1/transcribe
 
 curl -fsS -H 'Content-Type: application/json' \
@@ -147,9 +152,11 @@ MCP 客户端使用 **Streamable HTTP**，本机地址为 `http://127.0.0.1:8000
 | --- | --- |
 | `list_voices` | 无参数，返回模板音色。 |
 | `generate_voice` | 必填 `text`，可选 `voice`、`language`、`speed` 和 `reference_audio_base64`。返回下载链接，保存目录与 `/api/v1/voice` 相同。 |
-| `transcribe_audio` | 必填 `audio_base64`，可选 `language`、`prompt`。返回识别文本和分段时间戳。 |
+| `transcribe_audio` | 必填 `audio_source`，可选 `language`、`prompt`。返回识别文本和分段时间戳。 |
 
-`audio_base64` 和 `reference_audio_base64` 使用标准 Base64 编码的音频文件内容。
+`audio_source` 支持公开的 HTTP/HTTPS 音频直链或标准 Base64 编码的音频文件内容，音频上限为 25 MiB、10 分钟。`reference_audio_base64` 继续使用标准 Base64。需要从内网音频服务器下载时，在配置文件的 `[server]` 下设置 `audio_source_private_hosts = ["media.internal"]`，填写主机名或 IP。
+
+调用链接转录时可传入 `{"audio_source":"https://example.com/audio.wav","language":"zh"}`。
 
 ```python
 import asyncio

@@ -2,16 +2,56 @@ import io
 import unittest
 import wave
 from base64 import b64encode
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 import numpy as np
 from fastapi.testclient import TestClient
 
+from app.audio import MAX_FILE_BYTES
 from app.engines import SpeechRequest, Transcript
 from app.main import app, engines, inference_lock, settings
+
+
+@contextmanager
+def audio_url_server(audio):
+    requests = []
+
+    class AudioHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            if self.path == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", "/audio.wav?token=a%2Bb")
+                self.end_headers()
+            elif self.path == "/blocked-redirect":
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{self.server.server_port}/audio.wav")
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(MAX_FILE_BYTES + 1 if self.path == "/oversize" else len(audio)))
+                self.end_headers()
+                if self.path != "/oversize":
+                    self.wfile.write(audio)
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), AudioHandler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", requests
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 class SpeechServiceTest(unittest.TestCase):
@@ -47,6 +87,30 @@ class SpeechServiceTest(unittest.TestCase):
         self.assertEqual(preflight.headers["access-control-allow-origin"], "*")
         response = self.client.get("/api/v1/voices", headers={"Origin": origin})
         self.assertEqual(response.headers["access-control-allow-origin"], "*")
+
+    def test_audio_prefix_for_page_assets_api_and_downloads(self):
+        client = TestClient(app, base_url="https://app.ldkj.com")
+        self.addCleanup(client.close)
+        with TemporaryDirectory() as directory, patch.object(settings.tts, "output_dir", Path(directory)):
+            homepage = client.get("/audio", follow_redirects=False)
+            self.assertEqual(homepage.status_code, 200)
+            self.assertIn('href="/audio/ui/style.css?', homepage.text)
+            self.assertIn('src="/audio/ui/app.js?', homepage.text)
+            self.assertIn('href="/audio/docs"', homepage.text)
+            self.assertEqual(client.get("/audio/ui/app.js").status_code, 200)
+            self.assertEqual(client.get("/audio/api/v1/voices").status_code, 200)
+            docs = client.get("/audio/docs").text
+            self.assertIn("/audio/ui/swagger/swagger-ui-bundle.js", docs)
+            self.assertIn("/audio/openapi.json", docs)
+            self.assertEqual(client.get("/audio/openapi.json").json()["servers"], [{"url": "/audio"}])
+            self.assertNotIn("/audio", [server["url"] for server in client.get("/openapi.json").json().get("servers", [])])
+
+            with patch.object(engines, "synthesize", return_value=b"RIFF test WAVE"):
+                response = client.post("/audio/api/v1/voice", json={"text": "保存测试。"})
+                self.assertEqual(response.status_code, 201, response.text)
+                download = response.json()["url"]
+                self.assertTrue(download.startswith("https://app.ldkj.com/audio/statics/voices/"), download)
+                self.assertEqual(client.get(download).content, b"RIFF test WAVE")
 
     def test_audio_upload_uses_decoded_reference(self):
         mock_result = Transcript(text="转录测试", language="zh", duration=1, segments=[])
@@ -149,9 +213,9 @@ class SpeechServiceTest(unittest.TestCase):
                     "Origin": "https://example.org",
                 }
 
-                def rpc(method, params=None):
+                def rpc(method, params=None, path="/mcp/"):
                     message = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
-                    response = client.post("/mcp/", headers=headers, json=message)
+                    response = client.post(path, headers=headers, json=message)
                     self.assertEqual(response.status_code, 200, response.text)
                     self.assertEqual(response.headers["access-control-allow-origin"], "*")
                     return response.json()["result"]
@@ -164,9 +228,11 @@ class SpeechServiceTest(unittest.TestCase):
                     "Access-Control-Request-Headers": "Content-Type,MCP-Protocol-Version",
                 })
                 self.assertEqual(preflight.headers["access-control-allow-origin"], "*")
-                self.assertEqual({tool["name"] for tool in rpc("tools/list")["tools"]}, {
+                tools = {tool["name"]: tool for tool in rpc("tools/list")["tools"]}
+                self.assertEqual(set(tools), {
                     "list_voices", "generate_voice", "transcribe_audio",
                 })
+                self.assertEqual(tools["transcribe_audio"]["inputSchema"]["required"], ["audio_source"])
                 with patch.object(engines, "synthesize", return_value=b"RIFF MCP WAVE"):
                     result = rpc("tools/call", {"name": "generate_voice", "arguments": {"text": "远程合成测试。"}})
                 self.assertFalse(result.get("isError"), result)
@@ -174,7 +240,17 @@ class SpeechServiceTest(unittest.TestCase):
                 self.assertTrue(url.startswith("http://testserver/statics/voices/"), url)
                 self.assertEqual(client.get(url).content, b"RIFF MCP WAVE")
 
-                source = b64encode(engines.voice_files()["Neli"].read_bytes()).decode("ascii")
+                with patch.object(engines, "synthesize", return_value=b"RIFF MCP WAVE"):
+                    result = rpc("tools/call", {
+                        "name": "generate_voice", "arguments": {"text": "远程合成测试。"},
+                    }, path="/audio/mcp/")
+                self.assertFalse(result.get("isError"), result)
+                url = result["structuredContent"]["url"]
+                self.assertTrue(url.startswith("http://testserver/audio/statics/voices/"), url)
+                self.assertEqual(client.get(url).content, b"RIFF MCP WAVE")
+
+                audio = engines.voice_files()["Neli"].read_bytes()
+                source = b64encode(audio).decode("ascii")
                 with patch.object(engines, "synthesize", return_value=b"RIFF MCP reference WAVE") as synthesize:
                     result = rpc("tools/call", {"name": "generate_voice", "arguments": {
                         "text": "自定义音色测试。", "voice": "nonexistent", "reference_audio_base64": source,
@@ -186,11 +262,53 @@ class SpeechServiceTest(unittest.TestCase):
                 transcript = Transcript(text="远程转录测试", language="zh", duration=1, segments=[])
                 with patch.object(engines, "transcribe", return_value=transcript) as engine:
                     result = rpc("tools/call", {"name": "transcribe_audio", "arguments": {
-                        "audio_base64": source, "language": "zh",
+                        "audio_source": source, "language": "zh",
                     }})
                 self.assertFalse(result.get("isError"), result)
                 self.assertEqual(result["structuredContent"]["text"], transcript.text)
                 self.assertGreater(engine.call_args.args[0].size, 16000)
+
+                with (
+                    audio_url_server(audio) as (root, requests),
+                    patch.object(settings.server, "audio_source_private_hosts", ["127.0.0.1"]),
+                    patch.object(engines, "transcribe", return_value=transcript) as engine,
+                ):
+                    result = rpc("tools/call", {"name": "transcribe_audio", "arguments": {
+                        "audio_source": root + "/redirect", "language": "zh",
+                    }})
+                    self.assertEqual(result["structuredContent"]["text"], transcript.text)
+                    result = rpc("tools/call", {"name": "transcribe_audio", "arguments": {
+                        "audio_source": root + "/blocked-redirect",
+                    }})
+                    self.assertTrue(result["isError"])
+                    self.assertEqual(requests, ["/redirect", "/audio.wav?token=a%2Bb", "/blocked-redirect"])
+                    self.assertEqual(engine.call_count, 1)
+
+    def test_rest_transcription_prefers_upload_and_accepts_audio_link(self):
+        audio = engines.voice_files()["Neli"].read_bytes()
+        route = "/api/v1/transcribe"
+        transcript = Transcript(text="链接转录测试", language="zh", duration=1, segments=[])
+        self.assertEqual(self.client.post(route).status_code, 422)
+        with (
+            audio_url_server(audio) as (root, requests),
+            patch.object(engines, "transcribe", return_value=transcript) as engine,
+        ):
+            fields = {"audio_source": root + "/audio.wav", "language": "zh", "prompt": "术语"}
+            with patch.object(settings.server, "audio_source_private_hosts", []):
+                response = self.client.post(route, data=fields, files={"file": ("audio.wav", audio, "audio/wav")})
+                self.assertEqual(response.json(), transcript.model_dump())
+                self.assertEqual(self.client.post(route, data=fields).status_code, 422)
+                self.assertEqual(requests, [])
+
+            with patch.object(settings.server, "audio_source_private_hosts", ["127.0.0.1"]):
+                response = self.client.post(route, data=fields)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json(), transcript.model_dump())
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertEqual(engine.call_args.args[1:], ("zh", "术语"))
+                response = self.client.post(route, data={"audio_source": root + "/oversize"})
+                self.assertEqual(response.status_code, 413)
+                self.assertEqual(engine.call_count, 2)
 
     def test_rejects_unlisted_voice_large_body_and_corrupt_audio(self):
         bad_voice = SpeechRequest(text="测试", voice="../Neli").model_dump()

@@ -1,4 +1,5 @@
 const get = (id) => document.getElementById(id);
+const apiBase = new URL('../api/v1/', document.currentScript.src);
 const voices = get('voice');
 const referenceAudio = get('reference-audio');
 const speed = get('speed');
@@ -11,7 +12,7 @@ function status(id, message, error = false) {
 }
 
 async function request(path, options = {}) {
-  const response = await fetch(`/api/v1/${path}`, options);
+  const response = await fetch(new URL(path, apiBase), options);
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     const detail = typeof body.detail === 'string' ? body.detail : `请求失败（${response.status}）`;
